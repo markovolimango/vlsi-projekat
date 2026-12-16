@@ -1,0 +1,48 @@
+# OS / editor junk
+.DS_Store
+Thumbs.db
+*~
+*.swp
+.vscode/
+.idea/
+
+# Icarus Verilog
+*.vvp
+*.vcd
+*.fst
+*.lxt
+*.lxt2
+
+# ModelSim / Questa (simulation outputs, written to tooling/)
+tooling/work/
+tooling/transcript
+tooling/vlog_compile.log
+*.wlf
+vsim.dbg
+modelsim.ini
+
+# Quartus (synthesis outputs, written to tooling/)
+tooling/db/
+tooling/incremental_db/
+tooling/hc_output/
+tooling/greybox_tmp/
+tooling/output_files/
+tooling/simulation/
+tooling/*.qpf
+tooling/*.qsf
+tooling/*.qdf
+tooling/*.sdc
+tooling/*.qws
+tooling/*.jdi
+tooling/*.eqn
+tooling/*.pin
+tooling/*.sof
+tooling/*.pof
+tooling/*.rpt
+tooling/*.htm
+tooling/*.summary
+tooling/*.smsg
+tooling/*.done
+tooling/*.chg
+tooling/*.txt
+tooling/smart.log
