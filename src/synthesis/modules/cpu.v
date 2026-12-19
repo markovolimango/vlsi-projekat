@@ -37,9 +37,9 @@ module cpu #(
   localparam S_INIT   = 4'd0;
   localparam S_FETCH  = 4'd1;
   localparam S_DECODE = 4'd2;
-  localparam S_OP_Y   = 4'd3;  // Y's value -> A
-  localparam S_OP_Z   = 4'd4;  // Z's value -> MDR
-  localparam S_OP_X   = 4'd5;  // X's address -> MAR
+  localparam S_LOAD_Y = 4'd3;  // Y's value -> A
+  localparam S_LOAD_Z = 4'd4;  // Z's value -> MDR
+  localparam S_ADDR_X = 4'd5;  // X's address -> MAR
   localparam S_EXEC   = 4'd6;
   localparam S_STOP   = 4'd7;
   localparam S_HALT   = 4'd8;
@@ -201,25 +201,33 @@ module cpu #(
   wire [ADDR_WIDTH-1:0] y_addr = {{(ADDR_WIDTH - 3) {1'b0}}, ir_y[2:0]};
   wire [ADDR_WIDTH-1:0] z_addr = {{(ADDR_WIDTH - 3) {1'b0}}, ir_z[2:0]};
   wire [ADDR_WIDTH-1:0] mem_ptr = mem[ADDR_WIDTH-1:0];  // pointer read from memory
-  wire y_const = (ir_y == 4'b0000);  // operand field 0000 marks a constant
-  wire z_const = (ir_z == 4'b0000);
+  wire is_y_const = (ir_y == 4'b0000);  // operand field 0000 marks a constant
+  wire is_z_const = (ir_z == 4'b0000);
   //#endregion
 
   //#region INSTRUCTION CLASSES
   // MOV x, y (type 1: Z = 0000) / MOV x, #c (type 2: Z = 1000, c in word 2)
-  wire cls_mov = (ir_op == OP_MOV) && (ir_z == 4'b0000 || ir_z == 4'b1000);
-  wire mov_const = (ir_z == 4'b1000);
+  wire cls_adr2 = (ir_op == OP_MOV) && (ir_z == 4'b0000 || ir_z == 4'b1000);
+  wire is_mov_const = (ir_z == 4'b1000);
   // ADD/SUB/MUL x, y, z; Y or Z = 0000 means "constant in word 2"
-  wire cls_arith = (ir_op == OP_ADD) || (ir_op == OP_SUB) || (ir_op == OP_MUL);
+  wire cls_adr3 = (ir_op == OP_ADD) || (ir_op == OP_SUB) || (ir_op == OP_MUL);
   // IN/OUT x with constant length 1 (longer lengths = arrays, not supported)
-  wire cls_io = ((ir_op == OP_IN) || (ir_op == OP_OUT)) && !ir_y[3] && ({ir_y[2:0], ir_z} == 7'd1);
+  wire cls_adr1 = ((ir_op == OP_IN) || (ir_op == OP_OUT)) && !ir_y[3] && ({ir_y[2:0], ir_z} == 7'd1);
   // BEQ/BGT x, y, target: target in word 2 (Z = 1000) or in mem[Z] (Z = 0aaa)
-  wire cls_br = ((ir_op == OP_BEQ) || (ir_op == OP_BGT)) && (ir_z == 4'b1000 || !ir_z[3]);
-  wire br_target_w2 = (ir_z == 4'b1000);
+  wire cls_branch = ((ir_op == OP_BEQ) || (ir_op == OP_BGT)) && (ir_z == 4'b1000 || !ir_z[3]);
+  wire is_target_w2 = (ir_z == 4'b1000);
+
+  // JSR/RTS: no operand fields (JSR's target is in word 2)
+  wire cls_noadr = (ir_op == OP_JSR) || (ir_op == OP_RTS);
+
+  // which operand phases the instruction goes through
+  wire use_y = (cls_adr2 && !is_mov_const) || cls_adr3 || cls_branch;  // S_LOAD_Y: Y's value -> A
+  wire use_z = cls_adr3;  // S_LOAD_Z: Z's value -> MDR
+  wire use_x = cls_adr1 || cls_adr2 || cls_adr3 || cls_branch;  // S_ADDR_X: X's address -> MAR
 
   // does the instruction have a second word?
-  wire has_w2 = (cls_mov && mov_const) || (cls_arith && (y_const || z_const)) ||
-                (cls_br && br_target_w2) || (ir_op == OP_JSR);
+  wire has_w2 = (cls_adr2 && is_mov_const) || (cls_adr3 && (is_y_const || is_z_const)) ||
+                (cls_branch && is_target_w2) || (ir_op == OP_JSR);
 
   // STOP: which operand is being printed (0 = X, 1 = Y, 2 = Z)
   reg [1:0] sel_q, sel_d;
@@ -302,13 +310,13 @@ module cpu #(
       endcase
 
       S_DECODE:
-      if (cls_mov && mov_const) begin  // MOV x, #c: A <- c
+      if (cls_adr2 && is_mov_const) begin  // MOV x, #c: A <- c
         a_in    = ir_word2;
         a_ld    = 1'b1;
-        state_d = S_OP_X;
-      end else if (cls_mov || cls_arith || cls_br) state_d = S_OP_Y;
-      else if (cls_io) state_d = S_OP_X;
-      else if (ir_op == OP_JSR || ir_op == OP_RTS) state_d = S_EXEC;
+        state_d = S_ADDR_X;
+      end else if (use_y) state_d = S_LOAD_Y;
+      else if (use_x) state_d = S_ADDR_X;
+      else if (cls_noadr) state_d = S_EXEC;
       else if (ir_op == OP_STOP) begin
         sel_d   = 2'd0;
         state_d = S_STOP;
@@ -316,13 +324,13 @@ module cpu #(
       //#endregion
 
       //#region FSM/operands
-      S_OP_Y:
+      S_LOAD_Y:
       case (step_q)
         0:
-        if (y_const) begin  // constant: word 2 (branches: constant 0)
-          a_in    = cls_br ? {DATA_WIDTH{1'b0}} : ir_word2;
+        if (is_y_const) begin  // constant: word 2 (branches: constant 0)
+          a_in    = cls_branch ? {DATA_WIDTH{1'b0}} : ir_word2;
           a_ld    = 1'b1;
-          state_d = cls_arith ? S_OP_Z : S_OP_X;
+          state_d = use_z ? S_LOAD_Z : S_ADDR_X;
         end else begin  // MAR <- Y
           mar_in = y_addr;
           mar_ld = 1'b1;
@@ -334,23 +342,23 @@ module cpu #(
           mar_ld = 1'b1;
         end else begin  // direct: A <- mem, done
           a_ld    = 1'b1;
-          state_d = cls_arith ? S_OP_Z : S_OP_X;
+          state_d = use_z ? S_LOAD_Z : S_ADDR_X;
         end
         3: ;  // memory reads
         4: begin  // A <- mem
           a_ld    = 1'b1;
-          state_d = cls_arith ? S_OP_Z : S_OP_X;
+          state_d = use_z ? S_LOAD_Z : S_ADDR_X;
         end
         default: state_d = S_HALT;
       endcase
 
-      S_OP_Z:
+      S_LOAD_Z:
       case (step_q)
         0:
-        if (z_const) begin  // constant: word 2
+        if (is_z_const) begin  // constant: word 2
           mdr_in  = ir_word2;
           mdr_ld  = 1'b1;
-          state_d = S_OP_X;
+          state_d = S_ADDR_X;
         end else begin  // MAR <- Z
           mar_in = z_addr;
           mar_ld = 1'b1;
@@ -362,17 +370,17 @@ module cpu #(
           mar_ld = 1'b1;
         end else begin  // direct: MDR <- mem, done
           mdr_ld  = 1'b1;
-          state_d = S_OP_X;
+          state_d = S_ADDR_X;
         end
         3: ;  // memory reads
         4: begin  // MDR <- mem
           mdr_ld  = 1'b1;
-          state_d = S_OP_X;
+          state_d = S_ADDR_X;
         end
         default: state_d = S_HALT;
       endcase
 
-      S_OP_X:
+      S_ADDR_X:
       case (step_q)
         0: begin  // MAR <- X
           mar_in = x_addr;
@@ -391,10 +399,10 @@ module cpu #(
 
       //#region FSM/execute (MAR = X's address, A = Y, MDR = Z)
       S_EXEC:
-      if (cls_mov) begin  // mem[X] <- A
+      if (cls_adr2) begin  // mem[X] <- A
         we = 1'b1;
         state_d = S_FETCH;
-      end else if (cls_arith) begin  // mem[X] <- A op MDR
+      end else if (cls_adr3) begin  // mem[X] <- A op MDR
         case (ir_op)
           OP_ADD:  alu_oc = ALU_ADD;
           OP_SUB:  alu_oc = ALU_SUB;
@@ -403,11 +411,11 @@ module cpu #(
         data = alu_f;
         we = 1'b1;
         state_d = S_FETCH;
-      end else if (cls_io && ir_op == OP_IN) begin  // mem[X] <- in
+      end else if (cls_adr1 && ir_op == OP_IN) begin  // mem[X] <- in
         data = in;
         we = 1'b1;
         state_d = S_FETCH;
-      end else if (cls_io) begin  // OUT: out <- mem[X]
+      end else if (cls_adr1) begin  // OUT: out <- mem[X]
         case (step_q)
           0: ;  // memory reads
           1: begin
@@ -416,7 +424,7 @@ module cpu #(
           end
           default: state_d = S_HALT;
         endcase
-      end else if (cls_br) begin  // A = y, MAR = X's address
+      end else if (cls_branch) begin  // A = y, MAR = X's address
         case (step_q)
           0: ;  // memory reads mem[X]
           1: begin  // MDR <- x (X = 0000 is the constant 0)
@@ -426,7 +434,7 @@ module cpu #(
           2:
           if (!((ir_op == OP_BEQ) ? (mdr_out == a_out) : (mdr_out > a_out)))
             state_d = S_FETCH;  // condition false: no jump
-          else if (br_target_w2) begin  // PC <- word 2
+          else if (is_target_w2) begin  // PC <- word 2
             pc_in   = ir_word2[ADDR_WIDTH-1:0];
             pc_ld   = 1'b1;
             state_d = S_FETCH;
