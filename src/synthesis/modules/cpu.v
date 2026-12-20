@@ -111,7 +111,12 @@ module cpu #(
                 instr_uses_x = 1'b1;
                 instr_is_valid = 1'b1;
             end
-            OP_STOP: instr_is_valid = 1'b1;
+            OP_STOP: begin
+                if (ir_x != 4'b0000) instr_uses_x = 1'b1;
+                if (ir_y != 4'b0000) instr_uses_y = 1'b1;
+                if (ir_z != 4'b0000) instr_uses_z = 1'b1;
+                instr_is_valid = 1'b1;
+            end
             default: ;
         endcase
     end
@@ -232,6 +237,13 @@ module cpu #(
                 OP_OUT: case(step_q)
                     0: ;
                     1: begin out_d = mem; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_STOP: case(step_q)
+                    0: if (ir_x == 4'b0000) step_d = 2;
+                    1: out_d = mem;
+                    2: if (ir_y != 4'b0000) out_d = a_out;
+                    3: begin if (ir_z != 4'b0000) out_d = mdr_out; state_d = S_FETCH; end
                     default: state_d = S_IDLE;
                 endcase
                 default: state_d = S_IDLE;
