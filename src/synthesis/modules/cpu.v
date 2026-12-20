@@ -243,7 +243,7 @@ module cpu #(
                     0: if (ir_x == 4'b0000) step_d = 2;
                     1: out_d = mem;
                     2: if (ir_y != 4'b0000) out_d = a_out;
-                    3: begin if (ir_z != 4'b0000) out_d = mdr_out; state_d = S_FETCH; end
+                    3: begin if (ir_z != 4'b0000) out_d = mdr_out; state_d = S_IDLE; end
                     default: state_d = S_IDLE;
                 endcase
                 default: state_d = S_IDLE;
