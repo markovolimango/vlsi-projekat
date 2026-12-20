@@ -82,6 +82,8 @@ module cpu #(
     localparam OP_DIV  = 4'b0100;
     localparam OP_IN   = 4'b0111;
     localparam OP_OUT  = 4'b1000;
+    localparam OP_JSR  = 4'b1101;
+    localparam OP_RTS  = 4'b1110;
     localparam OP_STOP = 4'b1111;
     //#endregion
 
@@ -90,14 +92,15 @@ module cpu #(
     wire [3:0] ir_x  = ir_out[27:24];
     wire [3:0] ir_y  = ir_out[23:20];
     wire [3:0] ir_z  = ir_out[19:16];
+    wire [15:0] ir_c = ir_out[15:0];
     wire x_ind = ir_x[3], y_ind = ir_y[3], z_ind = ir_z[3];
     wire [ADDR_WIDTH-1:0] x_addr = {{(ADDR_WIDTH-3){1'b0}}, ir_x[2:0]};
     wire [ADDR_WIDTH-1:0] y_addr = {{(ADDR_WIDTH-3){1'b0}}, ir_y[2:0]};
     wire [ADDR_WIDTH-1:0] z_addr = {{(ADDR_WIDTH-3){1'b0}}, ir_z[2:0]};
 
-    reg instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid;
+    reg instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid, instr_uses_c;
     always @* begin
-        {instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid} = 0;
+        {instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid, instr_uses_c} = 0;
         case(ir_op)
             OP_MOV: begin
                 instr_uses_x = 1'b1; instr_uses_y = 1'b1;
@@ -110,6 +113,13 @@ module cpu #(
             OP_IN, OP_OUT: begin
                 instr_uses_x = 1'b1;
                 instr_is_valid = 1'b1;
+            end
+            OP_JSR: begin
+                instr_uses_c = 1'b1;
+                instr_is_valid = 1'b1;
+            end
+            OP_RTS: begin
+                instr_is_valid = 1;
             end
             OP_STOP: begin
                 if (ir_x != 4'b0000) instr_uses_x = 1'b1;
@@ -168,7 +178,13 @@ module cpu #(
             S_FETCH: case(step_q)
                 0: begin mar_in = pc_out; mar_ld = 1'b1; pc_inc = 1'b1; end
                 1: ;
-                2: begin ir_in = {mem, {DATA_WIDTH{1'b0}}}; ir_ld = 1'b1; state_d = S_DECODE; end
+                2: begin ir_in = {mem, {DATA_WIDTH{1'b0}}}; ir_ld = 1'b1; end
+                3: begin
+                    if (!instr_uses_c) state_d = S_DECODE;
+                    else begin mar_in = pc_out; mar_ld = 1'b1; pc_inc = 1'b1; end
+                end
+                4: ;
+                5: begin ir_in = {ir_out[31:16], mem}; ir_ld = 1'b1; state_d = S_DECODE; end
                 default: state_d = S_IDLE;
             endcase
 
@@ -237,6 +253,20 @@ module cpu #(
                 OP_OUT: case(step_q)
                     0: ;
                     1: begin out_d = mem; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_JSR: case(step_q)
+                    0: begin
+                        mar_in = sp_out + 1'b1; mar_ld = 1'b1; mdr_in = pc_out; mdr_ld = 1'b1;
+                        sp_dec = 1'b1; pc_in = ir_c; pc_ld = 1'b1;
+                    end
+                    1: begin we = 1'b1; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_RTS: case(step_q)
+                    0: begin mar_in = sp_out; mar_ld = 1'b1; sp_inc = 1'b1; end
+                    1: ;
+                    2: begin pc_in = mem; pc_ld = 1'b1; state_d = S_FETCH; end
                     default: state_d = S_IDLE;
                 endcase
                 OP_STOP: case(step_q)
