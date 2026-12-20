@@ -2,16 +2,16 @@ module cpu #(
     parameter ADDR_WIDTH = 6,
     parameter DATA_WIDTH = 16
 ) (
-    input                       clk,
-    input                       rst_n,
-    input      [DATA_WIDTH-1:0] mem,
-    input      [DATA_WIDTH-1:0] in,
-    output reg we,
-    output     [ADDR_WIDTH-1:0] addr,
-    output reg [DATA_WIDTH-1:0] data,
-    output     [DATA_WIDTH-1:0] out,
-    output     [ADDR_WIDTH-1:0] pc,
-    output     [ADDR_WIDTH-1:0] sp
+    input                   clk,
+    input                   rst_n,
+    input  [DATA_WIDTH-1:0] mem,
+    input  [DATA_WIDTH-1:0] in,
+    output reg              we,
+    output [ADDR_WIDTH-1:0] addr,
+    output [DATA_WIDTH-1:0] data,
+    output [DATA_WIDTH-1:0] out,
+    output [ADDR_WIDTH-1:0] pc,
+    output [ADDR_WIDTH-1:0] sp
 );
     //#region REGISTERS & ALU
     reg pc_ld, pc_inc;
@@ -55,6 +55,11 @@ module cpu #(
     wire [DATA_WIDTH-1:0] alu_f;
     alu #(.DATA_WIDTH(DATA_WIDTH)) u_alu (
         .oc(alu_oc), .a (alu_a), .b (alu_b), .f (alu_f));
+
+    localparam ALU_ADD  = 3'b000;
+    localparam ALU_SUB  = 3'b001;
+    localparam ALU_MUL  = 3'b010;
+    localparam ALU_DIV  = 3'b011;
     //#endregion
 
     //#region OUTPUTS
@@ -65,6 +70,7 @@ module cpu #(
     assign pc   = pc_out;
     assign sp   = sp_out;
     assign addr = mar_out;
+    assign data = mdr_out;
     assign out  = out_q;
     //#endregion
 
@@ -89,16 +95,150 @@ module cpu #(
     wire [ADDR_WIDTH-1:0] y_addr = {{(ADDR_WIDTH-3){1'b0}}, ir_y[2:0]};
     wire [ADDR_WIDTH-1:0] z_addr = {{(ADDR_WIDTH-3){1'b0}}, ir_z[2:0]};
 
-    reg [3:0] instr_flags;
-    wire instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid;
-    assign {instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid} = instr_flags;
-    always @* case(ir_op)
-        OP_MOV:                 instr_flags = 4'b1101;
-        OP_ADD, OP_SUB, OP_MUL: instr_flags = 4'b1111;
-        OP_IN, OP_OUT:          instr_flags = 4'b1001;
-        OP_STOP:                instr_flags = 4'b0001;
-        default:                instr_flags = 4'b0000;
+    reg instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid;
+    always @* begin
+        {instr_uses_x, instr_uses_y, instr_uses_z, instr_is_valid} = 0;
+        case(ir_op)
+            OP_MOV: begin
+                instr_uses_x = 1'b1; instr_uses_y = 1'b1;
+                instr_is_valid = ir_z == 4'b0000 ? 1'b1 : 1'b0;
+            end
+            OP_ADD, OP_SUB, OP_MUL: begin
+                instr_uses_x = 1'b1; instr_uses_y = 1'b1; instr_uses_z = 1'b1;
+                instr_is_valid = 1'b1;
+            end
+            OP_IN, OP_OUT: begin
+                instr_uses_x = 1'b1;
+                instr_is_valid = 1'b1;
+            end
+            OP_STOP: instr_is_valid = 1'b1;
+            default: ;
+        endcase
+    end
+    //#endregion
+
+    //#region STATES
+    localparam S_INIT = 0;
+    localparam S_FETCH = 1;
+    localparam S_DECODE = 2;
+    localparam S_LOAD_Y = 3;
+    localparam S_LOAD_Z = 4;
+    localparam S_LOAD_X = 5;
+    localparam S_EXEC = 6;
+    localparam S_IDLE = 15;
+    //#endregion
+
+    //#region FSM
+    reg [3:0] state_d, state_q;
+    reg [2:0] step_d, step_q;
+    always @(posedge clk, negedge rst_n)
+        if (!rst_n) begin
+            state_q <= S_INIT;
+            step_q  <= 0;
+        end else begin
+            state_q <= state_d;
+            step_q  <= state_q == state_d ? step_d : 3'b000;
+        end
+
+    always @* begin
+        {pc_ld,  pc_in, pc_inc        } = 0;
+        {sp_ld,  sp_in, sp_inc, sp_dec} = 0;
+        {ir_ld,  ir_in                } = 0;
+        {mar_ld, mar_in               } = 0;
+        {mdr_ld, mdr_in               } = 0;
+        {a_ld,   a_in                 } = 0;
+        {alu_a, alu_b, alu_oc} = 0;
+        we = 0;
+        out_d   = out_q;
+        state_d = state_q;
+        step_d  = step_q + 1;
+
+        case(state_q)
+            S_INIT: begin
+                pc_in = 6'd8; pc_ld = 1'b1;
+                sp_in = {ADDR_WIDTH{1'b1}}; sp_ld = 1'b1;
+                state_d = S_FETCH;
+            end
+
+            S_FETCH: case(step_q)
+                0: begin mar_in = pc_out; mar_ld = 1'b1; pc_inc = 1'b1; end
+                1: ;
+                2: begin ir_in = {mem, {DATA_WIDTH{1'b0}}}; ir_ld = 1'b1; state_d = S_DECODE; end
+                default: state_d = S_IDLE;
+            endcase
+
+            S_DECODE: state_d =
+                !instr_is_valid ? S_IDLE
+                : instr_uses_z  ? S_LOAD_Z
+                : instr_uses_y  ? S_LOAD_Y
+                : instr_uses_x  ? S_LOAD_X
+                :                 S_EXEC;
+
+            S_LOAD_Z: case(step_q)
+                0: begin mar_in = z_addr; mar_ld = 1'b1; end
+                1: ;
+                2: begin
+                    if (z_ind) begin mar_in = mem; mar_ld = 1'b1; end
+                    else begin mdr_in = mem; mdr_ld = 1'b1; state_d = S_LOAD_Y; end
+                end
+                3: ;
+                4: begin mdr_in = mem; mdr_ld = 1'b1; state_d = S_LOAD_Y; end
+                default: state_d = S_IDLE;
+            endcase
+
+            S_LOAD_Y: case(step_q)
+                0: begin mar_in = y_addr; mar_ld = 1'b1; end
+                1: ;
+                2: begin
+                    if (y_ind) begin mar_in = mem; mar_ld = 1'b1; end
+                    else begin a_in = mem; a_ld = 1'b1; state_d = S_LOAD_X; end
+                end
+                3: ;
+                4: begin a_in = mem; a_ld = 1'b1; state_d = S_LOAD_X; end
+                default: state_d = S_IDLE;
+            endcase
+
+            S_LOAD_X: case(step_q)
+                0: begin mar_in = x_addr; mar_ld = 1'b1; if (!x_ind) state_d = S_EXEC; end
+                1: ;
+                2: begin mar_in = mem; mar_ld = 1'b1; state_d = S_EXEC; end
+                default: state_d = S_IDLE;
+            endcase
+
+            S_EXEC: case(ir_op)
+                OP_MOV: case(step_q)
+                    0: begin mdr_in = a_out; mdr_ld = 1'b1; end
+                    1: begin we = 1'b1; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_ADD, OP_SUB, OP_MUL: case(step_q)
+                    0: begin
+                        alu_a = a_out; alu_b = mdr_out; mdr_in = alu_f; mdr_ld = 1'b1;
+                        case(ir_op)
+                            OP_ADD: alu_oc = ALU_ADD;
+                            OP_SUB: alu_oc = ALU_SUB;
+                            OP_MUL: alu_oc = ALU_MUL;
+                            default: state_d = S_IDLE;
+                        endcase
+                    end
+                    1: begin we = 1'b1; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_IN: case(step_q)
+                    0: begin mdr_in = in; mdr_ld = 1'b1; end
+                    1: begin we = 1'b1; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                OP_OUT: case(step_q)
+                    0: ;
+                    1: begin out_d = mem; state_d = S_FETCH; end
+                    default: state_d = S_IDLE;
+                endcase
+                default: state_d = S_IDLE;
+            endcase
+            default: state_d = S_IDLE;
     endcase
+    end
     //#endregion
 
 endmodule
